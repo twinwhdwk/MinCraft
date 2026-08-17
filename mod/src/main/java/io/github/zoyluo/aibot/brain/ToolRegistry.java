@@ -32,6 +32,7 @@ import io.github.zoyluo.aibot.runtime.IntentController;
 import io.github.zoyluo.aibot.runtime.TaskOrigin;
 import io.github.zoyluo.aibot.runtime.IntentControlTransaction;
 import io.github.zoyluo.aibot.task.BlueprintLoader;
+import io.github.zoyluo.aibot.task.BlueprintSchema;
 import io.github.zoyluo.aibot.task.BreedTask;
 import io.github.zoyluo.aibot.task.BuildTask;
 import io.github.zoyluo.aibot.task.CombatTask;
@@ -374,6 +375,59 @@ public final class ToolRegistry {
             }
             boolean started = GoalExecutor.INSTANCE.submit(bot, new Goal.Build(bp));
             return started ? ok("goal_assigned: build " + bp) : fail("goal_plan_failed");
+        });
+
+        register("design_and_build_structure",
+                "Design and build a CUSTOM structure that build_house's simple box shape cannot cover: "
+                        + "towers, walls, bridges, fenced gardens, decorations, oddly-shaped or multi-part buildings "
+                        + "(e.g. 搭个瞭望塔/建个带围栏花园的小屋/盖个不规则的房子/build a tower). "
+                        + "Describe the WHOLE structure yourself by combining ops (bulk region fills: box/hollow_box/layer, "
+                        + "each covering many blocks) and placements (single-block overrides such as door/window openings, "
+                        + "at 1 block each) in one call. Coordinates are LOCAL integers >= 0 with dy=0 as the floor "
+                        + "(the site is picked automatically, like build_house). This tool validates the design, saves it, "
+                        + "and starts building it — the goal system then auto-gathers ALL missing materials and builds "
+                        + "block by block, exactly like build_house. For a plain default house, prefer build_house instead "
+                        + "(simpler and more reliable). Call once then STOP.",
+                objectSchema()
+                        .property("placements", placementsArraySchema())
+                        .property("ops", opsArraySchema())
+                        .build(), (bot, args) -> {
+            List<BlueprintSchema.BlockPlacement> placements = parsePlacements(args);
+            List<BlueprintSchema.Op> ops = parseOps(args);
+            if (placements.isEmpty() && ops.isEmpty()) {
+                return fail("blueprint_empty: provide at least one op or placement");
+            }
+            BlueprintSchema expanded;
+            try {
+                expanded = BlueprintLoader.expand(new BlueprintSchema("design", 1, 1, 1, placements, ops));
+            } catch (java.io.IOException exception) {
+                return fail("blueprint_invalid: " + exception.getMessage());
+            }
+            if (expanded.placements().isEmpty()) {
+                return fail("blueprint_empty: ops/placements resolved to zero blocks");
+            }
+            int maxX = 0;
+            int maxY = 0;
+            int maxZ = 0;
+            for (BlueprintSchema.BlockPlacement placement : expanded.placements()) {
+                if (placement.dx() < 0 || placement.dy() < 0 || placement.dz() < 0) {
+                    return fail("blueprint_negative_coords: dx/dy/dz must be >= 0, dy=0 is the floor");
+                }
+                maxX = Math.max(maxX, placement.dx());
+                maxY = Math.max(maxY, placement.dy());
+                maxZ = Math.max(maxZ, placement.dz());
+            }
+            BlueprintSchema sized = new BlueprintSchema(expanded.name(), maxX + 1, maxY + 1, maxZ + 1, expanded.placements(), List.of());
+            try {
+                String name = BlueprintLoader.saveGenerated(sized);
+                boolean started = GoalExecutor.INSTANCE.submit(bot, new Goal.Build(name));
+                return started
+                        ? ok("goal_assigned: build " + name + " (" + sized.width() + "x" + sized.height() + "x" + sized.depth()
+                                + ", " + sized.placements().size() + " blocks)")
+                        : fail("goal_plan_failed");
+            } catch (java.io.IOException exception) {
+                return fail("blueprint_save_failed: " + exception.getMessage());
+            }
         });
 
         register("stockpile", "Obtain N of an item then store everything into a nearby chest. Use for 囤货/囤点/存起来/stockpile N cobblestone. Auto-plans obtaining and depositing; do not decompose manually.", objectSchema()
@@ -1228,6 +1282,121 @@ public final class ToolRegistry {
         schema.addProperty("type", "boolean");
         schema.addProperty("description", description);
         return schema;
+    }
+
+    private static JsonObject xyzArraySchema(String description) {
+        JsonObject schema = new JsonObject();
+        schema.addProperty("type", "array");
+        schema.addProperty("description", description);
+        JsonObject items = new JsonObject();
+        items.addProperty("type", "integer");
+        schema.add("items", items);
+        schema.addProperty("minItems", 3);
+        schema.addProperty("maxItems", 3);
+        return schema;
+    }
+
+    private static JsonObject placementsArraySchema() {
+        JsonObject schema = new JsonObject();
+        schema.addProperty("type", "array");
+        schema.addProperty("description", "Individual block overrides (e.g. door/window openings via blockId "
+                + "minecraft:air, or single accent blocks). Local integer coordinates >= 0; dy=0 is the floor. "
+                + "Applied after ops, so a placement overrides whatever an op put at the same coordinate.");
+        JsonObject item = new JsonObject();
+        item.addProperty("type", "object");
+        JsonObject properties = new JsonObject();
+        properties.add("dx", integerSchema("local x offset, >= 0"));
+        properties.add("dy", integerSchema("local y offset, >= 0 (0 = floor)"));
+        properties.add("dz", integerSchema("local z offset, >= 0"));
+        properties.add("blockId", stringSchema("block id, e.g. minecraft:oak_door or minecraft:air for an opening"));
+        properties.add("palette", stringSchema("optional material family instead of an exact blockId: planks/logs/stone_like/dirt_like/glass"));
+        item.add("properties", properties);
+        com.google.gson.JsonArray required = new com.google.gson.JsonArray();
+        required.add("dx");
+        required.add("dy");
+        required.add("dz");
+        required.add("blockId");
+        item.add("required", required);
+        schema.add("items", item);
+        return schema;
+    }
+
+    private static JsonObject opsArraySchema() {
+        JsonObject schema = new JsonObject();
+        schema.addProperty("type", "array");
+        schema.addProperty("description", "Bulk region fills, applied before placements. box/fill = solid region, "
+                + "hollow_box = shell only (walls/roof), layer = a single y-slice (from.y should equal to.y). "
+                + "Provide either block (exact id, e.g. minecraft:cobblestone) or palette (material family: "
+                + "planks/logs/stone_like/dirt_like/glass) per op.");
+        JsonObject item = new JsonObject();
+        item.addProperty("type", "object");
+        JsonObject properties = new JsonObject();
+        properties.add("type", stringSchema("box (solid fill) | hollow_box (shell only) | layer (one y-slice) | fill (alias of box)"));
+        properties.add("from", xyzArraySchema("region corner [x, y, z], local coords >= 0"));
+        properties.add("to", xyzArraySchema("opposite region corner [x, y, z], local coords >= 0"));
+        properties.add("block", stringSchema("exact block id, e.g. minecraft:cobblestone (omit to use palette instead)"));
+        properties.add("palette", stringSchema("material family instead of an exact block: planks/logs/stone_like/dirt_like/glass"));
+        item.add("properties", properties);
+        com.google.gson.JsonArray required = new com.google.gson.JsonArray();
+        required.add("type");
+        required.add("from");
+        required.add("to");
+        item.add("required", required);
+        schema.add("items", item);
+        return schema;
+    }
+
+    private static List<BlueprintSchema.BlockPlacement> parsePlacements(JsonObject args) {
+        List<BlueprintSchema.BlockPlacement> result = new java.util.ArrayList<>();
+        if (!args.has("placements") || !args.get("placements").isJsonArray()) {
+            return result;
+        }
+        for (com.google.gson.JsonElement element : args.getAsJsonArray("placements")) {
+            JsonObject placement = element.getAsJsonObject();
+            String palette = placement.has("palette") && placement.get("palette").isJsonPrimitive()
+                    ? placement.get("palette").getAsString() : null;
+            result.add(new BlueprintSchema.BlockPlacement(
+                    requiredInt(placement, "dx"),
+                    requiredInt(placement, "dy"),
+                    requiredInt(placement, "dz"),
+                    requiredString(placement, "blockId"),
+                    palette));
+        }
+        return result;
+    }
+
+    private static List<BlueprintSchema.Op> parseOps(JsonObject args) {
+        List<BlueprintSchema.Op> result = new java.util.ArrayList<>();
+        if (!args.has("ops") || !args.get("ops").isJsonArray()) {
+            return result;
+        }
+        for (com.google.gson.JsonElement element : args.getAsJsonArray("ops")) {
+            JsonObject op = element.getAsJsonObject();
+            String block = op.has("block") && op.get("block").isJsonPrimitive() ? op.get("block").getAsString() : null;
+            String palette = op.has("palette") && op.get("palette").isJsonPrimitive() ? op.get("palette").getAsString() : null;
+            result.add(new BlueprintSchema.Op(
+                    requiredString(op, "type"),
+                    requiredIntArray(op, "from"),
+                    requiredIntArray(op, "to"),
+                    block,
+                    palette));
+        }
+        return result;
+    }
+
+    private static int[] requiredIntArray(JsonObject args, String name) {
+        if (!args.has(name) || !args.get(name).isJsonArray()) {
+            throw new IllegalArgumentException("missing_or_bad_arg: " + name);
+        }
+        com.google.gson.JsonArray array = args.getAsJsonArray(name);
+        if (array.size() != 3) {
+            throw new IllegalArgumentException("bad_arg_length_expect_3: " + name);
+        }
+        int[] result = new int[3];
+        for (int i = 0; i < 3; i++) {
+            result[i] = array.get(i).getAsInt();
+        }
+        return result;
     }
 
     private static ObjectSchemaBuilder objectSchema() {

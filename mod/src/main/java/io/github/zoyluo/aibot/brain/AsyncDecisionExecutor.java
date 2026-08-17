@@ -9,10 +9,10 @@ import java.util.concurrent.Executors;
 import java.util.function.BiConsumer;
 
 public final class AsyncDecisionExecutor {
-    private final DeepSeekApiClient apiClient;
+    private final LlmApiClient apiClient;
     private final ExecutorService executor = Executors.newFixedThreadPool(4);
 
-    public AsyncDecisionExecutor(DeepSeekApiClient apiClient) {
+    public AsyncDecisionExecutor(LlmApiClient apiClient) {
         this.apiClient = apiClient;
     }
 

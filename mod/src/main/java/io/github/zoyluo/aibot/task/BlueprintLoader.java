@@ -52,6 +52,19 @@ public final class BlueprintLoader {
         }
     }
 
+    /**
+     * Persists an already-{@link #expand}ed, freeform (LLM-designed) schema under a fresh generated
+     * name and returns that name, ready for {@code Goal.Build(name)}. Ops are dropped since expand()
+     * already flattened them into placements — re-reading the file later still goes through expand()
+     * again (idempotent on an ops-free schema), matching the on-disk shape of hut_5x5/small_hut.
+     */
+    public static String saveGenerated(BlueprintSchema expanded) throws IOException {
+        String name = "ai_" + Long.toHexString(System.nanoTime());
+        BlueprintSchema toSave = new BlueprintSchema(name, expanded.width(), expanded.height(), expanded.depth(), expanded.placements(), List.of());
+        writeIfMissing(name + ".json", toSave);
+        return name;
+    }
+
     public static BlueprintSchema expand(BlueprintSchema schema) throws IOException {
         Map<Key, BlueprintSchema.BlockPlacement> placements = new LinkedHashMap<>();
         if (schema.ops() != null) {

@@ -27,6 +27,7 @@ public record AIBotConfig(
         OperatingProfile profile,
         OperatorCapabilities operatorCapabilities,
         DeepSeek deepseek,
+        Anthropic anthropic,
         Perception perception,
         Brain brain,
         Watchdog watchdog,
@@ -90,7 +91,15 @@ public record AIBotConfig(
         if (envKey != null && !envKey.isBlank()) {
             loaded = loaded.withDeepSeek(loaded.deepseek().withApiKey(envKey));
         }
-        if (loaded.deepseek().apiKey().isBlank()) {
+        String anthropicEnvKey = System.getenv("ANTHROPIC_API_KEY");
+        if (anthropicEnvKey != null && !anthropicEnvKey.isBlank()) {
+            loaded = loaded.withAnthropic(loaded.anthropic().withApiKey(anthropicEnvKey));
+        }
+        if (loaded.brain().usesAnthropic()) {
+            if (loaded.anthropic().apiKey().isBlank()) {
+                BotLog.warn(LogCategory.CONFIG, null, "anthropic_key_missing");
+            }
+        } else if (loaded.deepseek().apiKey().isBlank()) {
             BotLog.warn(LogCategory.CONFIG, null, "deepseek_key_missing");
         }
         instance = loaded;
@@ -98,11 +107,15 @@ public record AIBotConfig(
     }
 
     public AIBotConfig withDeepSeek(DeepSeek deepseek) {
-        return new AIBotConfig(profile(), operatorCapabilities(), deepseek, perception(), brain(), watchdog(), logging(), survival(), combat(), night(), mining(), goal(), nav(), pickup());
+        return new AIBotConfig(profile(), operatorCapabilities(), deepseek, anthropic(), perception(), brain(), watchdog(), logging(), survival(), combat(), night(), mining(), goal(), nav(), pickup());
+    }
+
+    public AIBotConfig withAnthropic(Anthropic anthropic) {
+        return new AIBotConfig(profile(), operatorCapabilities(), deepseek(), anthropic, perception(), brain(), watchdog(), logging(), survival(), combat(), night(), mining(), goal(), nav(), pickup());
     }
 
     private AIBotConfig withProfile(OperatingProfile profile) {
-        return new AIBotConfig(profile, operatorCapabilities(), deepseek(), perception(), brain(), watchdog(), logging(), survival(), combat(), night(), mining(), goal(), nav(), pickup());
+        return new AIBotConfig(profile, operatorCapabilities(), deepseek(), anthropic(), perception(), brain(), watchdog(), logging(), survival(), combat(), night(), mining(), goal(), nav(), pickup());
     }
 
     private AIBotConfig withDefaults() {
@@ -113,6 +126,7 @@ public record AIBotConfig(
                         ? defaults.operatorCapabilities
                         : operatorCapabilities.withDefaults(defaults.operatorCapabilities),
                 deepseek == null ? defaults.deepseek : deepseek.withDefaults(defaults.deepseek),
+                anthropic == null ? defaults.anthropic : anthropic.withDefaults(defaults.anthropic),
                 perception == null ? defaults.perception : perception.withDefaults(defaults.perception),
                 brain == null ? defaults.brain : brain.withDefaults(defaults.brain),
                 watchdog == null ? defaults.watchdog : watchdog.withDefaults(defaults.watchdog),
@@ -134,8 +148,9 @@ public record AIBotConfig(
                 // 避免思考过程吃光额度、让本该发出的 tool_call 被截断。
                 new DeepSeek("", "https://api.deepseek.com", "deepseek-v4-flash", 8192, 0.3D, 60, 3, 500,
                         Boolean.TRUE, "low"),
+                new Anthropic("", "https://api.anthropic.com", "claude-haiku-4-5", 8192, 60, 3, 500),
                 new Perception(16, 20, 10, 10, false),
-                new Brain(36, 6, 12, false, true, false, 3, true), // 优化4:maxTurns 24→12——挖矿失败后大脑手动逐格挖会瞬间耗轮,早止损早复位(善后已有 clear+resetIdle)
+                new Brain("deepseek", 36, 6, 12, false, true, false, 3, true), // 优化4:maxTurns 24→12——挖矿失败后大脑手动逐格挖会瞬间耗轮,早止损早复位(善后已有 clear+resetIdle)
                 new Watchdog(200),
                 new Logging(true, "logs/aibot", true, "daily", 50, 30, true, Map.of(
                         "LIFECYCLE", "INFO",
@@ -236,6 +251,32 @@ public record AIBotConfig(
         }
     }
 
+    /** Claude (Anthropic Messages API) brain settings. Selected via {@code brain.provider}. */
+    public record Anthropic(
+            String apiKey,
+            String baseUrl,
+            String model,
+            int maxTokens,
+            int timeoutSeconds,
+            int retryCount,
+            int retryBackoffMs
+    ) {
+        Anthropic withApiKey(String apiKey) {
+            return new Anthropic(apiKey, baseUrl, model, maxTokens, timeoutSeconds, retryCount, retryBackoffMs);
+        }
+
+        Anthropic withDefaults(Anthropic defaults) {
+            return new Anthropic(
+                    apiKey == null ? defaults.apiKey : apiKey,
+                    blankToDefault(baseUrl, defaults.baseUrl),
+                    blankToDefault(model, defaults.model),
+                    positiveOrDefault(maxTokens, defaults.maxTokens),
+                    positiveOrDefault(timeoutSeconds, defaults.timeoutSeconds),
+                    Math.max(0, retryCount),
+                    positiveOrDefault(retryBackoffMs, defaults.retryBackoffMs));
+        }
+    }
+
     public record Perception(int radius, int maxBlocks, int maxEntities, int maxItems, boolean includeRawLists) {
         Perception withDefaults(Perception defaults) {
             return new Perception(
@@ -248,6 +289,7 @@ public record AIBotConfig(
     }
 
     public record Brain(
+            String provider,
             int maxHistoryMessages,
             int maxToolCallsPerTurn,
             int maxTurnsPerRequest,
@@ -257,8 +299,11 @@ public record AIBotConfig(
             int maxTaskRetries,
             Boolean verboseReports
     ) {
+        private static final List<String> PROVIDERS = List.of("deepseek", "anthropic");
+
         Brain withDefaults(Brain defaults) {
             return new Brain(
+                    provider != null && PROVIDERS.contains(provider) ? provider : defaults.provider,
                     positiveOrDefault(maxHistoryMessages, defaults.maxHistoryMessages),
                     positiveOrDefault(maxToolCallsPerTurn, defaults.maxToolCallsPerTurn),
                     Math.max(positiveOrDefault(maxTurnsPerRequest, defaults.maxTurnsPerRequest), defaults.maxTurnsPerRequest),
@@ -267,6 +312,10 @@ public record AIBotConfig(
                     boolOrDefault(enableCoordinationTools, defaults.enableCoordinationTools),
                     positiveOrDefault(maxTaskRetries, defaults.maxTaskRetries),
                     boolOrDefault(verboseReports, defaults.verboseReports));
+        }
+
+        public boolean usesAnthropic() {
+            return "anthropic".equals(provider);
         }
 
         public boolean exposesLowLevelTools() {

@@ -257,6 +257,7 @@ public final class BuildActionEdgeVisibilityGameTests implements FabricGameTest 
                 config.profile(),
                 config.operatorCapabilities(),
                 config.deepseek(),
+                config.anthropic(),
                 new AIBotConfig.Perception(
                         radius,
                         perception.maxBlocks(),

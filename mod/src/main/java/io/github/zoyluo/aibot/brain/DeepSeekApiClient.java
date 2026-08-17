@@ -19,7 +19,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
-public final class DeepSeekApiClient {
+public final class DeepSeekApiClient implements LlmApiClient {
     private final AIBotConfig.DeepSeek config;
     private final HttpClient httpClient;
 
